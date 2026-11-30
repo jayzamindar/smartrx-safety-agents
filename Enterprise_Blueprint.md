@@ -290,3 +290,35 @@ docker compose up -d
 curl -f http://localhost:8080/health
 docker compose down
 ```
+
+---
+
+## 4. Blueprint Standard `2c001f0` Governance & Architecture Reference
+
+### 4.1 Verified Technology Stack (`pyproject.toml` & `observability.py`)
+- **Core Runtime Dependencies (`pyproject.toml`):** `pydantic>=2.0,<3.0` (`extra="forbid", frozen=True`), `pydantic-settings>=2.2,<3.0`, `fastapi>=0.115.0`, `uvicorn>=0.30.0`, `httpx>=0.27.0`, `filelock>=3.14.0`, `click>=8.1.7`, `python-dotenv>=1.0.1`.
+- **Optional UI & Dev Tooling (`pyproject.toml`):** `streamlit>=1.38.0` (`[project.optional-dependencies] ui`), `pytest>=8.3.0`, `pytest-cov>=5.0.0`, `pytest-asyncio>=0.24.0`, `pytest-timeout>=2.3.1` (`timeout = 15`), `ruff>=0.6.0` (`E, F, I, B, UP, S`), `mypy>=1.11.0` (`strict = true`).
+- **Observability (`src/smartrx_safety_agents/observability.py`):** OpenTelemetry (`opentelemetry.metrics`, `opentelemetry.trace`), `TelemetryManager` (with explicit `.shutdown()`), `trace_span`, and `InMemoryMetricsLedger`.
+
+### 4.2 Exact 7-Step Clinical Reconciliation Pipeline (`T001`–`T007` in `agents/orchestrator.py`)
+`SmartRxOrchestrator.run_reconciliation()` executes the deterministic-first Blackboard pipeline across `T001`–`T007` (followed by `T008` HITL adjudication in `ui/dashboard.py` & `api/server.py`):
+
+| Task ID | Pipeline Step | Codebase Implementation | Deterministic / Safety Behavior |
+|---|---|---|---|
+| `T001` | Process Prescription | `SmartRxOrchestrator.run_reconciliation()` | Initializes `plan_id`, `idempotency_key`, `PHIRedactor.tokenize_patient_id()`, and scrubs `raw_intake_text` / `raw_ehr_summary` before any LLM call. |
+| `T002` | Intake Prescription | `IntakeAgent` (`agents/specialists.py`) | Parallel Stage 1 intake parsing with Unicode NFKC / zero-width normalization and RxNorm RxCUI / OCR extraction. |
+| `T003` | Retrieve Patient History | `ClinicalHistoryAgent` (`agents/specialists.py`) | Parallel Stage 1 longitudinal EHR medication, `AllergyIntolerance`, and `PatientLabs` (eGFR/CrCl/hepatic) consolidation. |
+| `T004` | Safety Audit | `SafetyAuditorAgent` + `DeterministicClinicalEngine` | Stage 2 deterministic safety gate **before** downstream LLM synthesis: DDI, allergy cross-reactivity, Beer's Criteria, and NTI dosing bounds. |
+| `T005` | Insurance Check | `InsuranceAgent` + `formulary_checker.py` | Stage 3 formulary tier evaluation, Prior Authorization detection, and CMS standard formulary fallback. |
+| `T006` | Generate Summary & Critique | `PharmacistLiaisonAgent` + `AdversarialAuditorAgent` | Stage 4 structured summary synthesis with `<= 3`-turn adversarial verification; turn-3 failure trips `HALT_FOR_HUMAN` (`RiskGrade.RED`, `ESCALATE_TO_CLINICAL_PHARMACIST`). |
+| `T007` | Validate Output & Seal | `GuardrailEngine.enforce()` + `AuditLedger` | Stage 5 `ActionType` allowlist check, Risk 1–5 scoring, unconditional HL7 FHIR R4 overwrite (`MedicationRequest`, `DetectedIssue`, `Task`), quarantine check, canonical HMAC-SHA256 signing, and SQLite WAL hash-chain commit. |
+
+### 4.3 Exact 3-Tier Clinical Traffic-Light Governance & `GuardrailEngine` Quarantine Rules
+- **3-Tier HITL Confidence & Risk Thresholds:**
+  - **`GREEN` (`>= 0.90`):** Verified medication match with zero conflicts and AI confidence `>= 0.90`; passive observation logged automatically to the immutable `AuditLedger`.
+  - **`YELLOW` (`0.70–0.89`):** Moderate DDI, therapeutic duplication, renal/hepatic dose adjustment, Prior Auth, or AI confidence `0.70–0.89`; requires affirmative pharmacist review & accept/modify with reason text.
+  - **`RED` (`< 0.70`):** Contraindicated/major DDI, allergy cross-reactivity, OCR failure on Narrow Therapeutic Index (NTI) drug, `HALT_FOR_HUMAN` circuit-breaker trip, or AI confidence `< 0.70`; mandatory `HOLD_PRESCRIPTION` lock requiring structured Clinical Justification Code and digital NPI attestation via `/api/v1/adjudicate`.
+- **`GuardrailEngine` Fail-Closed Quarantine Rules:**
+  - **Invalid Action Enum:** Any target action outside canonical `ActionType` (`APPROVE_RECONCILED_LIST`, `FLAG_DRUG_INTERACTION`, `HOLD_PRESCRIPTION`, `PROPOSE_THERAPEUTIC_ALTERNATIVE`, `REQUEST_RENAL_HEPATIC_LABS`, `ESCALATE_TO_CLINICAL_PHARMACIST`) is immediately quarantined (`quarantined=True`, `quarantine_reason="INVALID_ACTION_ENUM_TYPE"`).
+  - **Missing Mandatory Rollback:** Any action with Safety Risk Score `>= 3` lacking explicit validated mitigations and deterministic rollback steps is quarantined (`quarantined=True`, `quarantine_reason="MISSING_MANDATORY_ROLLBACK"`).
+  - **Deterministic Overwrite:** Any LLM-synthesized `execution_payload` is unconditionally overwritten with deterministic HL7 FHIR R4 JSON (`MedicationRequest`, `DetectedIssue`, `Task`) before canonical HMAC-SHA256 signing (`expires_at - issued_at <= 300s`).

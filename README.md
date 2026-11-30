@@ -16,6 +16,20 @@
 
 ---
 
+## Executive Summary & Production Architectural Invariants
+
+When patients transition across hospitals, clinics, and retail pharmacies, medication lists frequently drift—creating silent drug-drug interactions (DDIs), missed allergy cross-reactivities, or unsafe doses for impaired renal or hepatic function. While LLMs excel at parsing unstructured clinical notes, **LLMs must never be trusted to synthesize clinical orders or HL7 FHIR payloads directly**.
+
+**`smartrx-safety-agents` operates as a zero-trust deterministic clinical gatekeeper** built on five non-negotiable production invariants:
+
+- **Deterministic-First Clinical Safety Gate:** Zero unverified LLM guesses on DDIs, allergy cross-reactivity, Narrow Therapeutic Index (NTI) renal/hepatic dosing bounds, or AGS Beer's Criteria. [`DeterministicClinicalEngine`](src/smartrx_safety_agents/heuristics/engine.py) executes offline rule matrices against RxNorm/SNOMED/LOINC catalogs before any liaison synthesis occurs.
+- **Pre-LLM HIPAA PHI Redaction & Homoglyph Defense:** [`PHIRedactor`](src/smartrx_safety_agents/heuristics/phi_redactor.py) and `normalize_clinical_identifier()` apply Unicode NFKC folding, zero-width character stripping, and deterministic patient tokenization (`pt_<sha256>`) before any text reaches Gemini or OpenRouter.
+- **Fail-Closed `GuardrailEngine` & HL7 FHIR R4 Overwrite:** [`GuardrailEngine`](src/smartrx_safety_agents/guardrails/engine.py) unconditionally discards LLM-drafted `draft_execution_payload` dicts, enforces the 6-value `ActionType` Literal Enum allowlist, synthesizes deterministic HL7 FHIR R4 `Bundle` payloads (`MedicationRequest`, `DetectedIssue`, `Task`), and quarantines unsafe plans.
+- **Cryptographic HMAC-SHA256 Sealing & Anti-Replay TTL:** Every `RemediationPlan` is canonically serialized (`sort_keys=True`, `separators=(",", ":")`), sealed with SHA-256 `plan_digest` + HMAC-SHA256 `plan_signature`, and bounded by a strict `<= 300s` `expires_at` TTL and monotonic `plan_id` / `idempotency_key` deduplication.
+- **SQLite WAL + `FileLock` Hash-Chained Audit Ledger:** [`AuditLedger`](src/smartrx_safety_agents/persistence/ledger.py) wraps write mutations in per-operation `filelock.FileLock` (offloaded via `asyncio.to_thread()`), runs reads lock-free via SQLite WAL MVCC, and links every record with a SHA-256 cryptographic hash chain.
+
+---
+
 ## Verified Engineering Scorecard
 
 | Metric | Verified Value | Proof / Gate |
@@ -30,121 +44,173 @@
 
 ---
 
-## Technology Stack & Architectural Tooling
+## 1. Visual Architecture & Execution Walkthrough
 
-| Category | Exact Tools & Libraries Used | Codebase Location | Architectural Rationale |
-|---|---|---|---|
-| **AI Models & LLM Resilience** | **Gemini 3.8 Flash High** (`thinkingBudget=2048`, `clean_gemini_schema()` OpenAPI 3.0 constrained decoding) $\to$ **OpenRouter** (`<think>` strip) $\to$ **Offline Deterministic Engine** via direct async `httpx` REST calls | [`agents/llm_client.py`](src/smartrx_safety_agents/agents/llm_client.py), [`config.py`](src/smartrx_safety_agents/config.py) | Zero heavy SDK bloat; enforces exponential backoff (`429`/`503`), RAM/token caps, and `100%` offline uptime (`$0.00` CI cost). |
-| **Multi-Agent Orchestration** | Custom **`SmartRxOrchestrator`** Blackboard state machine (`asyncio.gather` parallel intake/history + `<= 3`-turn `AdversarialAuditorAgent` $\leftrightarrow$ `PharmacistLiaisonAgent` circuit breaker) | [`agents/orchestrator.py`](src/smartrx_safety_agents/agents/orchestrator.py), [`agents/specialists.py`](src/smartrx_safety_agents/agents/specialists.py) | Intentionally built without LangChain/LangGraph/CrewAI overhead to enforce strict Pydantic v2 `frozen=True` determinism and a sub-`210 MiB` container footprint. |
-| **Agent Protocol & API Gateway** | **MCP** (JSON-RPC 2.0 `stdio` + authenticated `SSE`, `smartrx://`), **FastAPI**, **Starlette**, **Uvicorn** | [`api/mcp_server.py`](src/smartrx_safety_agents/api/mcp_server.py), [`api/server.py`](src/smartrx_safety_agents/api/server.py) | Standardizes external AI client integration behind dual-layer `10 MB` body guards (`413`) and non-blocking async SSE streaming. |
-| **Data Contracts & Clinical Standards** | **Pydantic v2** (`extra="forbid"`, `frozen=True`), **`pydantic-settings`**, deterministic **HL7 FHIR R4** (`MedicationRequest`, `DetectedIssue`, `Task`), **RxNorm**/**SNOMED**/**LOINC** catalogs, Python `unicodedata` NFKC + zero-width normalization | [`models/clinical.py`](src/smartrx_safety_agents/models/clinical.py), [`guardrails/fhir_generator.py`](src/smartrx_safety_agents/guardrails/fhir_generator.py), [`config/drug_interactions.json`](config/drug_interactions.json) | Guarantees immutable inter-agent contracts, unconditionally overwrites LLM drafts with deterministic FHIR R4 JSON, and blocks homoglyph bypasses. |
-| **Persistence & Concurrency** | **SQLite WAL** (`PRAGMA journal_mode=WAL`, `PRAGMA user_version` migrations), **`filelock`** (write-only isolation via `asyncio.to_thread()` + lock-free MVCC reads), rotating **JSONL** audit export | [`persistence/ledger.py`](src/smartrx_safety_agents/persistence/ledger.py) | Eliminates external DB dependencies while preventing writer starvation and SSE event-loop blocking under concurrent load. |
-| **Observability & Telemetry** | **OpenTelemetry** (`opentelemetry-api` / `opentelemetry-sdk` `trace_span` & `.shutdown()`) + thread-safe **`InMemoryMetricsLedger`** | [`observability.py`](src/smartrx_safety_agents/observability.py) | Vendor-neutral OTLP standard chosen over proprietary LangSmith lock-in for HIPAA zero-PHI telemetry control and deterministic teardown. |
-| **Security & Cryptography** | Python **`hmac`** (SHA-256 plan signing + constant-time `compare_digest()`), **`hashlib`** (SHA-256 hash-chain), **`PHIRedactor`**, **`SensitiveQueryParamFilter`** | [`guardrails/engine.py`](src/smartrx_safety_agents/guardrails/engine.py), [`heuristics/phi_redactor.py`](src/smartrx_safety_agents/heuristics/phi_redactor.py), [`api/server.py`](src/smartrx_safety_agents/api/server.py) | Enforces `<= 300s` anti-replay signed plans, tamper-evident audit trails, zero PHI in LLM prompts/logs, and `?apiKey=***` log redaction. |
-| **CLI, Workbench & Cloud/DevOps** | **Click** CLI, **Streamlit** (optional `[ui]` HITL workbench), **`pytest`** / **`pytest-cov`** / **`pytest-timeout`**, **`ruff`**, **`mypy`**, **`pip-audit`**, multi-stage non-root **Docker**, **GitHub Actions**, **AWS ECS Fargate**, **Azure Container Apps**, **Google Cloud Run** | [`pyproject.toml`](pyproject.toml), [`Dockerfile`](Dockerfile), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`deploy/aws-ecs-task-definition.json`](deploy/aws-ecs-task-definition.json), [`deploy/azure-container-app.yaml`](deploy/azure-container-app.yaml), [`deploy/serverless-container.yaml`](deploy/serverless-container.yaml) | Enforces strict typing, `>= 90%` offline test coverage, supply-chain CVE/license/secret gates, and turnkey non-root multi-cloud deployment. |
+### 1a. Numbered End-to-End Data Flow (`0`–`7`)
 
----
+```mermaid
+flowchart LR
+    N0["0. Raw Prescription & EHR Intake"] -->|"0. Validate 10MB Cap & Auth"| N1["1. T001 PHIRedactor Tokenization"]
+    N1 -->|"1. Zero-PHI + NFKC Fold"| N2["2. T002 Parallel Intake & Clinical History"]
+    N2 -->|"2. asyncio.gather() Outputs"| N3["3. T003 DeterministicClinicalEngine Safety Gate"]
+    N3 -->|"3. DDI / Allergy / NTI / Beers"| N4["4. T004 Insurance & CMS Formulary Check"]
+    N4 -->|"4. Coverage & PA Status"| N5["5. T005 Liaison & 3-Turn Adversarial Critic Loop"]
+    N5 -->|"5. <=3 Turns / Circuit Breaker"| N6["6. T006 GuardrailEngine FHIR R4 + HMAC Sealing"]
+    N6 -->|"6. Canonical JSON + 300s TTL"| N7["7. T007 SQLite WAL Hash-Chained AuditLedger"]
+```
 
-## Why This Project Was Created & What It Does
+### 1b. Pipeline Task Summary Table (`T001`–`T007`)
 
-When patients move between hospitals, clinics, and pharmacies, medication lists frequently fall out of sync—causing dangerous drug-drug interactions, missed allergy cross-reactivities, or unsafe doses for kidney and liver function. While modern LLMs excel at parsing messy clinical notes and intake text, **LLMs cannot be trusted to write clinical orders directly** because even a rare hallucination in a prescription or HL7 FHIR payload can harm a patient.
+| Task ID | Pipeline Stage | Mapped Module (`src/smartrx_safety_agents/`) | Primary Inputs | Execution Mode | Verified Outputs |
+|---|---|---|---|---|---|
+| **`T001`** | **PHI Scrubbing & Tokenization** | [`heuristics/phi_redactor.py`](src/smartrx_safety_agents/heuristics/phi_redactor.py) | `raw_patient_id`, `raw_intake_text`, `raw_ehr_summary` | Deterministic | `patient_token` (`pt_<hash>`), `[PHI_*]` scrubbed text |
+| **`T002`** | **Parallel Intake & Clinical History** | [`agents/specialists.py`](src/smartrx_safety_agents/agents/specialists.py) (`IntakeAgent`, `ClinicalHistoryAgent`) | Scrubbed intake & EHR text, `fallback_*` | Parallel `asyncio.gather` + 3-Tier LLM Cascade | `IntakeOutput` (RxCUI, OCR conf), `ClinicalOutput` (allergies, labs) |
+| **`T003`** | **Deterministic Safety Gate** | [`agents/specialists.py`](src/smartrx_safety_agents/agents/specialists.py) (`SafetyAuditorAgent`) & [`heuristics/engine.py`](src/smartrx_safety_agents/heuristics/engine.py) | `IntakeOutput`, `ClinicalOutput`, `patient_age` | 100% Deterministic Offline Rules | `SafetyOutput` (`RiskGrade`, `ClinicalAlert[]`, `recommended_action`) |
+| **`T004`** | **Insurance & Formulary Check** | [`agents/specialists.py`](src/smartrx_safety_agents/agents/specialists.py) (`InsuranceAgent`) & [`heuristics/formulary_checker.py`](src/smartrx_safety_agents/heuristics/formulary_checker.py) | `NormalizedMedication[]`, `payer_formulary` | Deterministic + 3-Tier LLM Enrichment | `InsuranceOutput` (tier, PA required, CMS alternative) |
+| **`T005`** | **Liaison & 3-Turn Adversarial Loop** | [`agents/specialists.py`](src/smartrx_safety_agents/agents/specialists.py) (`PharmacistLiaisonAgent`, `AdversarialAuditorAgent`) | `IntakeOutput`, `SafetyOutput`, `InsuranceOutput` | 3-Tier LLM Cascade + `<= 3`-Turn Circuit Breaker | `LiaisonOutput`, `AuditorOutput` (`HALT_FOR_HUMAN` if turn 3 fails) |
+| **`T006`** | **FHIR R4 Overwrite & HMAC Sealing** | [`guardrails/engine.py`](src/smartrx_safety_agents/guardrails/engine.py) & [`guardrails/fhir_generator.py`](src/smartrx_safety_agents/guardrails/fhir_generator.py) | `LiaisonOutput`, `medications`, `alerts` | 100% Deterministic Fail-Closed | Sealed `RemediationPlan` (`plan_digest`, `plan_signature`, `expires_at`) |
+| **`T007`** | **Hash-Chained Audit Persistence** | [`persistence/ledger.py`](src/smartrx_safety_agents/persistence/ledger.py) (`AuditLedger`) | All 6 stage outputs + `RemediationPlan` | Per-op `FileLock` (`asyncio.to_thread`) + SQLite WAL | Immutable SHA-256 hash-chained SQLite rows + daily JSONL |
 
-**`smartrx-safety-agents` acts as a zero-trust deterministic gatekeeper.** It uses AI strictly for structured intake and reasoning—while every drug-drug interaction check, allergy cross-reactivity check, renal/hepatic dosing bound, and final HL7 FHIR R4 order payload is **deterministically verified and overwritten** by hard-coded clinical rules, sealed with cryptographic HMAC-SHA256 signatures, and logged to a tamper-evident audit ledger before a clinical pharmacist ever sees it.
+### 1c. `T001` Main Orchestration Walkthrough + 4-Bullet Screen-Share Guide
 
----
+[`SmartRxOrchestrator.run_reconciliation()`](src/smartrx_safety_agents/agents/orchestrator.py#L116-L334) coordinates the entire 5-stage reconciliation lifecycle over an immutable [`BlackboardState`](src/smartrx_safety_agents/agents/orchestrator.py#L42-L58):
 
-## Architecture & Agent Execution Graph Walkthrough
+1. **Zero-PHI Boundary (`L133-L141`):** Tokenizes `raw_patient_id` via `PHIRedactor.tokenize_patient_id()` and scrubs `raw_intake_text` and `raw_ehr_summary` before any agent runs.
+2. **Stage 1 — Parallel Intake & History (`L143-L159`):** Launches `IntakeAgent` and `ClinicalHistoryAgent` concurrently via `asyncio.gather()`.
+3. **Stage 2 & 3 — Deterministic Safety Gate & Formulary (`L161-L174`):** Executes `SafetyAuditorAgent` (`DeterministicClinicalEngine`) **before** any liaison synthesis, then runs `InsuranceAgent`.
+4. **Stage 4 — 3-Turn Adversarial Critic Circuit Breaker (`L176-L221`):** Iterates `PharmacistLiaisonAgent` $\to$ `AdversarialAuditorAgent` up to `_MAX_CIRCUIT_BREAKER_TURNS = 3`. On a 3rd failed audit, forces `AgentStatus.HALT_FOR_HUMAN`, `RiskGrade.RED`, and `ESCALATE_TO_CLINICAL_PHARMACIST`.
+5. **Stage 5 — Guardrail Overwrite & Hash-Chained Commit (`L223-L334`):** Invokes `GuardrailEngine.enforce()` to overwrite any LLM draft payload with deterministic HL7 FHIR R4 JSON, seals with HMAC-SHA256, and commits all 6 stage events to `AuditLedger` via `asyncio.to_thread()`.
 
-### Numbered End-to-End Data Flow & MCP Architecture (`0`–`7`)
+> [!TIP]
+> **Live Interview Screen-Share Guide (4 Key Files to Highlight):**
+> - **1. Orchestration & 3-Turn Circuit Breaker:** Open [`agents/orchestrator.py`](src/smartrx_safety_agents/agents/orchestrator.py#L116-L239) (`SmartRxOrchestrator.run_reconciliation()`) to show parallel `asyncio.gather()` intake, deterministic-before-LLM ordering, and the 3-turn `HALT_FOR_HUMAN` circuit breaker.
+> - **2. Pre-LLM PHI Scrubbing & NFKC Homoglyph Defense:** Open [`models/clinical.py`](src/smartrx_safety_agents/models/clinical.py#L41-L48) (`normalize_clinical_identifier`) and [`heuristics/phi_redactor.py`](src/smartrx_safety_agents/heuristics/phi_redactor.py) to show zero-width stripping and `PHIRedactor.redact()`.
+> - **3. Deterministic FHIR R4 Overwrite & HMAC Sealing:** Open [`guardrails/engine.py`](src/smartrx_safety_agents/guardrails/engine.py#L77-L180) (`GuardrailEngine.enforce()` & `verify_plan()`) to show `_ = draft_execution_payload` discard, quarantine flags, and `hmac.compare_digest()`.
+> - **4. SQLite WAL MVCC & Hash-Chain Integrity:** Open [`persistence/ledger.py`](src/smartrx_safety_agents/persistence/ledger.py) (`AuditLedger`) to show per-operation `FileLock` on writes only, lock-free MVCC reads, and `verify_chain_integrity()`.
+
+### 1d. Lifecycle State Machine (`stateDiagram-v2`)
+
+```mermaid
+stateDiagram-v2
+    [*] --> IntakeAndPHI: "0. Receive Request (CLI / REST / MCP)"
+    IntakeAndPHI --> ParallelExtract: "1. PHIRedactor + NFKC Normalize"
+    ParallelExtract --> DeterministicSafety: "2. IntakeAgent + ClinicalHistoryAgent"
+    DeterministicSafety --> InsuranceCheck: "3. DeterministicClinicalEngine Gate"
+    InsuranceCheck --> AdversarialLoop: "4. Formulary & PA Evaluation"
+
+    AdversarialLoop --> GuardrailVerify: "5. Auditor Passed (AgentStatus.SUCCESS / PARTIAL)"
+    AdversarialLoop --> AdversarialLoop: "6. Audit Failed (Turn < 3 -> Revise)"
+    AdversarialLoop --> HaltedForHuman: "7. Turn == 3 Circuit Breaker (AgentStatus.HALT_FOR_HUMAN)"
+
+    HaltedForHuman --> GuardrailVerify: "8. Force RiskGrade.RED + ESCALATE_TO_CLINICAL_PHARMACIST"
+
+    GuardrailVerify --> Quarantined: "9. Invalid Enum / Missing Rollback / Bad FHIR"
+    GuardrailVerify --> SealedGreen: "10. RiskGrade.GREEN (>= 0.90, 0 Alerts)"
+    GuardrailVerify --> SealedYellow: "11. RiskGrade.YELLOW (0.70-0.89 / Moderate)"
+    GuardrailVerify --> SealedRed: "12. RiskGrade.RED (< 0.70 / Major DDI / NTI)"
+
+    Quarantined --> SealedRed: "13. Coerce ESCALATE_TO_CLINICAL_PHARMACIST"
+    SealedGreen --> AuditCommitted: "14. Auto-Log + HMAC Seal"
+    SealedYellow --> AuditCommitted: "15. Affirmative Review + HMAC Seal"
+    SealedRed --> AuditCommitted: "16. Mandatory Lock (NPI Attestation) + HMAC Seal"
+    AuditCommitted --> [*]: "17. Return Signed FHIR R4 Bundle"
+```
+
+### 1e. End-to-End Sequence Diagram (`sequenceDiagram`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as "0. Client (CLI / FastAPI / MCP)"
+    participant P as "1. PHIRedactor"
+    participant O as "2. SmartRxOrchestrator"
+    participant D as "3. DeterministicClinicalEngine"
+    participant L as "4. MultiTierLLMClient"
+    participant A as "5. AdversarialAuditorAgent"
+    participant G as "6. GuardrailEngine"
+    participant W as "7. AuditLedger (SQLite WAL)"
+
+    C->>O: 0. Submit reconciliation request (10MB + auth checked)
+    O->>P: 1. Tokenize patient_id & scrub intake/EHR PHI
+    P-->>O: 2. Return patient_token + zero-PHI delimited text
+    par Parallel Intake & History
+        O->>L: 3. IntakeAgent (Gemini -> OpenRouter -> Fallback)
+        O->>L: 4. ClinicalHistoryAgent (Gemini -> OpenRouter -> Fallback)
+    end
+    L-->>O: 5. Return frozen IntakeOutput & ClinicalOutput
+    O->>D: 6. Run deterministic DDI, allergy, NTI & Beer's rules
+    D-->>O: 7. Return SafetyOutput (RiskGrade + ClinicalAlerts)
+    loop <= 3-Turn Adversarial Critic Circuit Breaker
+        O->>L: 8. PharmacistLiaisonAgent synthesizes summary
+        O->>A: 9. AdversarialAuditorAgent verifies claims & zero-PHI
+        A-->>O: 10. Return audit_passed or feedback (HALT_FOR_HUMAN on turn 3)
+    end
+    O->>G: 11. enforce() -> discard LLM draft, generate FHIR R4, HMAC-SHA256 seal
+    G-->>O: 12. Return signed RemediationPlan (expires_at <= 300s)
+    O->>W: 13. asyncio.to_thread() FileLock write 6 stage rows + SHA-256 chain
+    W-->>C: 14. Return signed FHIR R4 Bundle & provenance metadata
+```
+
+### 1f. Adaptive Color-Coded N-Tier Clinical Governance & Execution Graph
 
 ```mermaid
 flowchart TD
-    S0["0. Incoming Request via MCP stdio / SSE or REST"] --> S1["1. MCP Gateway: 10MB Ceiling & Timing-Safe Auth"]
-    S1 -->|"HTTP 413 / 401 Fail-Closed"| S2["2. HIPAA PHI Redactor & NFKC/Homoglyph Normalizer"]
-    S2 -->|"Zero-PHI + Delimited"| S3["3. 6-Agent Squad & 3-Tier LLM Cascade (Gemini 3.8 Flash -> OpenRouter -> Offline Heuristics)"]
-    S3 -->|"Strict ActionType Enum"| S4["4. Deterministic GuardrailEngine & HL7 FHIR R4 Overwrite"]
-    S4 -->|"Risk 1-5 + Rollback + Quarantine"| S5["5. 3-Tier HITL Governance Gate (Red / Yellow / Green)"]
-    S5 -->|"Adjudicated Plan"| S6["6. Canonical JSON HMAC-SHA256 Signer & SQLite WAL Ledger"]
-    S6 -->|"FileLock Writes / MVCC Reads"| S7["7. Signed FHIR R4 Response & Audit Trail"]
+    G0["0. GuardrailEngine.enforce() & classify_traffic_light()"] --> G1{"1. ActionType Enum, Rollback >= Risk 3 & FHIR Valid?"}
+
+    G1 -->|"2. Invalid Enum / Missing Rollback / Bad FHIR ID"| Q1["3. FAIL-CLOSED QUARANTINE: quarantined=True"]
+    Q1 --> Q2["4. Coerce Action -> ESCALATE_TO_CLINICAL_PHARMACIST"]
+
+    G1 -->|"5. Validated Plan"| G2{"6. Evaluate RiskGrade, Confidence & Circuit Breaker"}
+
+    G2 -->|"7. >= 0.90 Conf, 0 Alerts, No PA/Fallback"| T1["8. TIER 1 GREEN: APPROVE_RECONCILED_LIST"]
+    T1 --> T1A["9. Passive Observation: Non-Blocking Auto-Log to AuditLedger"]
+
+    G2 -->|"10. 0.70-0.89 Conf, Moderate DDI / Beers / PA"| T2["11. TIER 2 YELLOW: Affirmative Pharmacist Review"]
+    T2 --> T2A["12. Pharmacist Accept or Modify (reason_text Required)"]
+
+    G2 -->|"13. < 0.70 Conf, Major DDI, Allergy, NTI OCR, or 3-Turn Trip"| T3["14. TIER 3 RED: Mandatory Workflow Lock (blocked=True)"]
+    T3 --> T3A["15. Requires clinical_justification_code + Digital npi_attestation"]
+
+    style T1 fill:#1b5e20,color:#ffffff,stroke:#0d3b10,stroke-width:2px
+    style T1A fill:#1b5e20,color:#ffffff,stroke:#0d3b10,stroke-width:1px
+    style T2 fill:#0d47a1,color:#ffffff,stroke:#072a61,stroke-width:2px
+    style T2A fill:#0d47a1,color:#ffffff,stroke:#072a61,stroke-width:1px
+    style T3 fill:#e65100,color:#ffffff,stroke:#8f3200,stroke-width:2px
+    style T3A fill:#e65100,color:#ffffff,stroke:#8f3200,stroke-width:1px
+    style Q1 fill:#b71c1c,color:#ffffff,stroke:#7f0000,stroke-width:2px
+    style Q2 fill:#b71c1c,color:#ffffff,stroke:#7f0000,stroke-width:1px
 ```
-
-1. **0 — Incoming Request via MCP `stdio` / `SSE` or REST:** External EHR orchestrators, clinical workbenches, or AI clients submit medication reconciliation payloads over JSON-RPC 2.0 (`smartrx://reconcile/verify`) or FastAPI (`/api/v1/reconcile`).
-2. **1 — MCP Gateway (`10MB` Ceiling & Timing-Safe Auth):** `PayloadSizeLimitMiddleware` enforces a dual-layer `10 MB` (`10,485,760` bytes) cap (`Content-Length` fast-path + streaming chunk byte counter returning HTTP `413` / JSON-RPC `-32600`), while `hmac.compare_digest()` validates `MCP_API_KEY` (`401` fail-closed).
-3. **2 — HIPAA PHI Redactor & NFKC/Homoglyph Normalizer:** `normalize_clinical_identifier()` applies Unicode NFKC folding and strips zero-width characters before `PHIRedactor` tokenizes `MRN`, `SSN`, `DOB`, and patient names—guaranteeing zero PHI enters LLM prompts.
-4. **3 — 6-Agent Squad & 3-Tier LLM Cascade:** `SmartRxOrchestrator` executes `IntakeAgent` & `ClinicalHistoryAgent` in parallel $\to$ `SafetyAuditorAgent` $\to$ `InsuranceAgent` $\to$ `AdversarialAuditorAgent` $\leftrightarrow$ `PharmacistLiaisonAgent` (with a $\le 3$-turn `HALT_FOR_HUMAN` circuit breaker) across Primary **Gemini 3.8 Flash High** $\to$ Secondary **OpenRouter** (`<think>` strip) $\to$ Tertiary **Offline Deterministic Heuristics**.
-5. **4 — Deterministic `GuardrailEngine` & HL7 FHIR R4 Overwrite:** `GuardrailEngine` unconditionally discards any LLM-synthesized `draft_execution_payload`, enforces the 6-value `ActionType` Literal Enum allowlist, synthesizes deterministic HL7 FHIR R4 JSON (`MedicationRequest`, `DetectedIssue`, `Task`), and quarantines any Risk $\ge 3$ action lacking deterministic rollback steps.
-6. **5 — 3-Tier HITL Governance Gate (Red / Yellow / Green):** Classifies every adjudicated plan into Tier 1 RED (`< 0.70`), Tier 2 YELLOW (`0.70–0.89`), or Tier 3 GREEN (`≥ 0.90`) governance lanes.
-7. **6 — Canonical JSON HMAC-SHA256 Signer & SQLite WAL Ledger:** Seals the plan with a SHA-256 `plan_digest`, HMAC-SHA256 `plan_signature`, and `≤ 300s` `expires_at` anti-replay nonce, then persists it via per-operation `FileLock` (`asyncio.to_thread()`) to the SHA-256 hash-chained SQLite WAL ledger and daily JSONL audit exporter.
-8. **7 — Signed FHIR R4 Response & Audit Trail:** Returns the tamper-evident, signed HL7 FHIR R4 `Bundle` and provenance metadata to the caller and Pharmacist HITL Workbench.
-
-### Color-Coded 3-Tier HITL Governance Visual Walkthrough
-
-```mermaid
-flowchart TD
-    Eval["GuardrailEngine & Confidence Evaluation"] --> Check{"Confidence Score & Clinical Severity"}
-    Check -->|"< 0.70 OR Major DDI / Allergy / NTI OCR Failure"| Red["TIER 1 RED: Mandatory Hard Lock (HOLD_PRESCRIPTION)"]
-    Check -->|"0.70 - 0.89 OR Moderate DDI / Renal-Hepatic / Prior Auth"| Yellow["TIER 2 YELLOW: Affirmative Pharmacist Review"]
-    Check -->|">= 0.90 AND Zero Conflicts"| Green["TIER 3 GREEN: Passive Observation"]
-
-    Red --> RedAct["Requires Structured Clinical Justification Code + Digital NPI Attestation to Override"]
-    Yellow --> YellowAct["Pharmacist Must Review & Accept or Modify (with Reason Text)"]
-    Green --> GreenAct["Non-Blocking Auto-Log to Immutable SHA-256 SQLite WAL Audit Trail"]
-
-    style Red fill:#dc2626,color:#ffffff,stroke:#991b1b,stroke-width:2px
-    style RedAct fill:#fef2f2,color:#991b1b,stroke:#dc2626,stroke-width:1px
-    style Yellow fill:#d97706,color:#ffffff,stroke:#92400e,stroke-width:2px
-    style YellowAct fill:#fffbeb,color:#92400e,stroke:#d97706,stroke-width:1px
-    style Green fill:#16a34a,color:#ffffff,stroke:#166534,stroke-width:2px
-    style GreenAct fill:#f0fdf4,color:#166534,stroke:#16a34a,stroke-width:1px
-```
-
-- **Key Architectural Guarantees:**
-  - **Separation of Probabilistic Reasoning vs. Deterministic Enforcement:** LLMs only propose structured assessments (`IntakeOutput`, `LiaisonOutput`). `GuardrailEngine` unconditionally discards any LLM-synthesized `draft_execution_payload` and overwrites `execution_payload` with deterministic HL7 FHIR R4 JSON (`MedicationRequest`, `DetectedIssue`, `Task`), eliminating command/order hallucination.
-  - **Fail-Closed Quarantine & Enum Allowlist:** Any action outside the 6-value `ActionType` Literal Enum or any Risk $\ge 3$ action lacking deterministic rollback steps is quarantined fail-closed (`quarantined=True`) and escalated to a pharmacist (`ESCALATE_TO_CLINICAL_PHARMACIST`).
-  - **3-Tier Resilience Cascade:** Primary Gemini (`thinkingBudget=2048`, `maxOutputTokens=8192`, `clean_gemini_schema()`) cascades automatically on any error/timeout/budget breach to Secondary OpenRouter (`<think>` stripping) and then to Tertiary `DeterministicClinicalEngine` (`100%` offline uptime; `CatalogNotFoundError` fail-closed).
-  - **SQLite WAL MVCC Read-Bypass:** Cross-platform `filelock.FileLock` wraps **writes only** (offloaded via `asyncio.to_thread()`), while reads bypass `filelock` completely using SQLite WAL Multi-Version Concurrency Control—preventing writer starvation and SSE event-loop blocking.
 
 ---
 
-## Multi-Agent Orchestration & MCP Gateway Lifecycle
+## Verified Technology Stack & Tooling Inventory
 
-**Architectural Model:** The **Dual-Transport MCP Server** ([`api/mcp_server.py`](src/smartrx_safety_agents/api/mcp_server.py) & [`api/server.py`](src/smartrx_safety_agents/api/server.py)) serves as the standardized **JSON-RPC 2.0 front-door gateway**, isolating external AI clients (Claude Desktop, IDE agents, or enterprise EHR orchestrators) behind standard MCP (`smartrx://`) contracts while encapsulating the **6-Agent Orchestrator + `GuardrailEngine`** as the internal clinical safety engine.
+Every dependency listed below is verified directly against [`pyproject.toml`](pyproject.toml) and [`observability.py`](src/smartrx_safety_agents/observability.py):
 
-### Task Orchestration Registry (`T001`–`T008`)
-
-Every clinical reconciliation request is decomposed into eight traceable tasks mapped directly to production modules (see the standalone [`T001` Process Prescription Deep-Dive & Request State Machine](docs/ARCHITECTURE.md#3-request-lifecycle-state-machine)):
-
-| Task ID | Task Name | Mapped Module / Agent | Execution & Safety Responsibility |
+| Scope | Verified Package / Tool | Version / Spec | Role in `smartrx-safety-agents` |
 |---|---|---|---|
-| **`T001`** | **Process Prescription** | [`SmartRxOrchestrator`](src/smartrx_safety_agents/agents/orchestrator.py) | End-to-end 5-stage orchestration, `BlackboardState` management, 3-turn circuit breaker, and ledger commit. |
-| **`T002`** | **Intake Prescription** | [`IntakeAgent`](src/smartrx_safety_agents/agents/specialists.py) & [`PHIRedactor`](src/smartrx_safety_agents/heuristics/phi_redactor.py) | Pre-LLM PHI scrubbing, Unicode NFKC normalization, and RxNorm RxCUI / OCR confidence extraction. |
-| **`T003`** | **Retrieve Patient History** | [`ClinicalHistoryAgent`](src/smartrx_safety_agents/agents/specialists.py) | Parallel longitudinal EHR medication, allergy, and eGFR/CrCl/hepatic lab consolidation. |
-| **`T004`** | **Safety Audit** | [`SafetyAuditorAgent`](src/smartrx_safety_agents/agents/specialists.py) & [`DeterministicClinicalEngine`](src/smartrx_safety_agents/heuristics/engine.py) | Deterministic-first DDI, allergy cross-reactivity, Beer's Criteria, and NTI dosing-bound verification. |
-| **`T005`** | **Insurance Check** | [`InsuranceAgent`](src/smartrx_safety_agents/agents/specialists.py) & [`FormularyChecker`](src/smartrx_safety_agents/heuristics/formulary_checker.py) | Formulary coverage verification, Prior Authorization detection, and CMS therapeutic fallback. |
-| **`T006`** | **Generate Summary** | [`PharmacistLiaisonAgent`](src/smartrx_safety_agents/agents/specialists.py) & [`AdversarialAuditorAgent`](src/smartrx_safety_agents/agents/specialists.py) | Structured clinical summary synthesis and $\le 3$-turn adversarial safety verification loop. |
-| **`T007`** | **Validate Output** | [`GuardrailEngine`](src/smartrx_safety_agents/guardrails/engine.py) & [`fhir_generator.py`](src/smartrx_safety_agents/guardrails/fhir_generator.py) | `ActionType` allowlist, Risk 1–5 scoring, deterministic HL7 FHIR R4 overwrite, quarantine & HMAC-SHA256 signing. |
-| **`T008`** | **Human Review** | [`ui/dashboard.py`](src/smartrx_safety_agents/ui/dashboard.py) & `/api/v1/adjudicate` | 3-Tier HITL Pharmacist Workbench (RED NPI attestation, YELLOW review/modify, GREEN auto-log). |
+| **Core Runtime** | `pydantic` | `>=2.0,<3.0` | Frozen (`extra="forbid"`, `frozen=True`) clinical & remediation schemas |
+| **Core Runtime** | `pydantic-settings` | `>=2.2,<3.0` | Typed environment configuration & fail-closed secret loading |
+| **Core Runtime** | `fastapi` | `>=0.115.0` | Async REST gateway, auth dependencies, and 10MB streaming body guard |
+| **Core Runtime** | `uvicorn` | `>=0.30.0` | Non-blocking ASGI server with `SensitiveQueryParamFilter` access logs |
+| **Core Runtime** | `httpx` | `>=0.27.0` | Direct async REST client for Gemini 3.8 Flash High & OpenRouter + `MockTransport` |
+| **Core Runtime** | `filelock` | `>=3.14.0` | Cross-platform write-only mutex locking for SQLite WAL (`asyncio.to_thread`) |
+| **Core Runtime** | `click` | `>=8.1.7` | `smartrx-safety-agents` CLI (`status`, `reconcile`, `benchmark`, `verify-audit`, `serve`, `mcp`) |
+| **Core Runtime** | `python-dotenv` | `>=1.0.1` | Local `.env` loading in development environments |
+| **Optional `[ui]`** | `streamlit` | `>=1.38.0` | 3-Column Pharmacist HITL Workbench ([`ui/dashboard.py`](src/smartrx_safety_agents/ui/dashboard.py)) |
+| **Observability** | `opentelemetry` (`api` / `sdk` optional import) | Graceful no-op fallback | Distributed `trace_span` & `.shutdown()` in [`observability.py`](src/smartrx_safety_agents/observability.py) |
+| **Dev & Quality `[dev]`** | `pytest`, `pytest-cov`, `pytest-asyncio`, `pytest-timeout` | `>=8.3.0` / `>=5.0.0` / `>=0.24.0` / `>=2.3.1` | 60 offline tests, `>=90%` coverage gate, `15s` thread timeout |
+| **Dev & Quality `[dev]`** | `ruff`, `mypy` | `>=0.6.0` / `>=1.11.0` | Strict linting (`E,F,I,B,UP,S`), formatting, and `mypy --strict` |
 
-### The 3 MCP Primitives & Dual-Transport (`stdio` vs. `SSE`)
-
-| MCP Primitive | Method | SmartRx Endpoint / URI | Purpose |
-|---|---|---|---|
-| **Tools** | `tools/call` | `smartrx://reconcile/verify` | Executes the full 6-agent + `GuardrailEngine` medication reconciliation pipeline. |
-| **Resources** | `resources/read` | `smartrx://catalog/interactions`, `smartrx://audit/escalations` | Exposes the read-only clinical DDI/NTI catalog and hash-chained HITL escalation ledger. |
-| **Prompts** | `prompts/get` | `clinical_reconciliation_review` | Supplies structured pharmacist HITL review prompts parameterized by `patient_token` and `risk_grade`. |
-
-| Transport Mode | Target Clients | Security & Concurrency Model |
-|---|---|---|
-| **Local `stdio`** (`smartrx-safety-agents mcp --transport stdio`) | Desktop AI clients (Claude Desktop, IDE agents) | Zero open network ports; JSON-RPC 2.0 over `stdin`/`stdout` with `10 MB` line cap and `stderr` log isolation. |
-| **Remote Authenticated `SSE`** (`smartrx-safety-agents serve`) | Cloud microservices, EHR orchestrators, web agents | HTTPS + timing-safe `hmac.compare_digest()` auth (`Bearer` / `X-API-Key` / `?apiKey=` redacted), `10 MB` streaming guard, and `asyncio.to_thread()` DB writes. |
+> [!NOTE]
+> **Why Heavy Orchestration Frameworks Are Intentionally Excluded:**
+> Frameworks such as **LangChain**, **LlamaIndex**, **Chroma**, and **pgvector** are **not** installed runtime dependencies. `smartrx-safety-agents` intentionally implements its own typed Blackboard orchestrator ([`SmartRxOrchestrator`](src/smartrx_safety_agents/agents/orchestrator.py)), direct `httpx` 3-tier LLM cascade ([`MultiTierLLMClient`](src/smartrx_safety_agents/agents/llm_client.py)), and deterministic JSON clinical catalogs (`config/drug_interactions.json`) to eliminate dependency bloat, keep the production container under `~209 MiB`, and guarantee 100% deterministic clinical execution.
 
 ---
 
 ## Zero-Token Deterministic Testing & Edge-Case Coverage
 
-All 60 automated tests execute **100% offline in Python in `< 10` seconds at `$0.00` token cost**. Networked LLM calls are isolated strictly at the `httpx.MockTransport` HTTP boundary inside `MultiTierLLMClient`, while every clinical heuristic, FHIR R4 generator, HMAC-SHA256 verifier, FastAPI/MCP transport middleware, and SQLite WAL ledger runs against real, unmocked production code—eliminating LLM flakiness and API spend in CI/CD.
-
-### Edge-Case & Adversarial Coverage Matrix
+All 60 automated tests execute **100% offline in Python in `< 10` seconds at `$0.00` token cost**. Networked LLM calls are isolated strictly at the `httpx.MockTransport` HTTP boundary inside `MultiTierLLMClient`, while every clinical heuristic, FHIR R4 generator, HMAC-SHA256 verifier, FastAPI/MCP transport middleware, and SQLite WAL ledger runs against real, unmocked production code.
 
 | Attack / Failure Vector | Test Suite & Exact Test | Deterministic Fail-Closed Behavior | Token Cost |
 |---|---|---|---|
@@ -171,7 +237,7 @@ All 60 automated tests execute **100% offline in Python in `< 10` seconds at `$0
 ```
 - **Pre-LLM PHI Redactor Output:** `"Patient: [PHI_NAME_1] ([PHI_DOB_1]). Start amiodarone 200 mg daily; active warfarin 5 mg daily."` (zero PHI ever reaches Gemini/OpenRouter).
 
-**2. GuardrailEngine Deterministic Output (Overwritten HL7 FHIR R4 + HMAC-SHA256 Seal):**
+**2. `GuardrailEngine` Deterministic Output (Overwritten HL7 FHIR R4 + HMAC-SHA256 Seal):**
 ```json
 {
   "plan_id": "plan-rx-9041",
@@ -206,31 +272,9 @@ All 60 automated tests execute **100% offline in Python in `< 10` seconds at `$0
 
 ---
 
-## Production Security, Reliability & FinOps Invariants
+## Quick Start, CLI, FastAPI Gateway, MCP Server & Streamlit Workbench
 
-| Invariant Domain | Enforced Architectural Guarantee | Implementation |
-|---|---|---|
-| **Strict Data Contracts** | Pydantic v2 `ConfigDict(extra="forbid", frozen=True)` across all 6 agent outputs and `ActionType` Enum allowlist. | [`models/clinical.py`](src/smartrx_safety_agents/models/clinical.py) |
-| **3-Tier AI Resilience** | Primary Gemini 3.8 Flash High (`8192` token cap, `clean_gemini_schema()`) $\to$ Secondary OpenRouter (`<think>` strip) $\to$ Tertiary Offline Heuristics. | [`agents/llm_client.py`](src/smartrx_safety_agents/agents/llm_client.py) |
-| **RAM & FinOps Breakers** | `2048 MB` container RAM cap (`1750 MB` OOM watch drop), `500,000` session token cap, and `$10.00/day` API cost circuit breaker. | [`config.py`](src/smartrx_safety_agents/config.py) |
-| **SQLite WAL Concurrency** | `PRAGMA journal_mode=WAL`, `PRAGMA user_version` migrations, per-op `FileLock` writes (`asyncio.to_thread()`), lock-free MVCC reads, 50MB/30d JSONL retention. | [`persistence/ledger.py`](src/smartrx_safety_agents/persistence/ledger.py) |
-| **Zero-Trust Transport** | Timing-safe `hmac.compare_digest()` auth (`401`), dual-layer `10 MB` payload guard (`413`), non-root `UID 10001`, `read_only: true` container. | [`api/server.py`](src/smartrx_safety_agents/api/server.py), [`Dockerfile`](Dockerfile) |
-
----
-
-## Multi-Cloud Deployment Quickstart (AWS, Azure, GCP)
-
-`smartrx-safety-agents` ships with non-root (`UID 10001`), read-only rootfs Docker images ([`Dockerfile`](Dockerfile), [`Dockerfile.serverless`](Dockerfile.serverless)) and turnkey manifests for all three major clouds (see [`docs/Cloud_Deployment_Guide.md`](docs/Cloud_Deployment_Guide.md) for full IAM, OIDC, and blue/green rollback runbooks):
-
-| Cloud Provider | Target Service | Manifest / Image | Secrets & Durable Storage |
-|---|---|---|---|
-| **AWS** | Amazon ECS Fargate | [`deploy/aws-ecs-task-definition.json`](deploy/aws-ecs-task-definition.json) | ECR + AWS Secrets Manager + EFS (POSIX) / S3 |
-| **Microsoft Azure** | Azure Container Apps | [`deploy/azure-container-app.yaml`](deploy/azure-container-app.yaml) | ACR + Azure Key Vault (Managed Identity) + Azure Files / Blob |
-| **Google Cloud** | Google Cloud Run | [`deploy/serverless-container.yaml`](deploy/serverless-container.yaml) & [`Dockerfile.serverless`](Dockerfile.serverless) | Artifact Registry + Secret Manager + Filestore / GCS |
-
----
-
-## Quick Start (Local & Docker)
+### Local & Docker Quick Start
 
 ```bash
 # 1. Configure environment (never commit .env)
@@ -246,20 +290,47 @@ curl http://127.0.0.1:8080/health
 ```
 
 ### CLI Entrypoints (`smartrx-safety-agents`)
+
 | Command | Purpose |
 |---|---|
 | `smartrx-safety-agents status` | Inspect active configuration and SQLite WAL ledger health. |
 | `smartrx-safety-agents reconcile --dry-run` | Run dry-run medication reconciliation without mutating EHR state. |
 | `smartrx-safety-agents benchmark` | Execute deterministic `TC-001`–`TC-008` clinical safety benchmarks. |
 | `smartrx-safety-agents verify-audit` | Verify SHA-256 hash-chain integrity across the SQLite WAL audit ledger. |
-| `smartrx-safety-agents serve` | Start the FastAPI REST & SSE gateway on port `8080`. |
-| `smartrx-safety-agents mcp` | Start the `smartrx://` Model Context Protocol server (`stdio` or SSE). |
+| `smartrx-safety-agents serve` | Start the FastAPI REST & authenticated SSE gateway on port `8080`. |
+| `smartrx-safety-agents mcp` | Start the `smartrx://` Model Context Protocol server (`--transport stdio` or SSE). |
+
+### FastAPI Endpoints (`src/smartrx_safety_agents/api/server.py`)
+
+| Method & Path | Auth (`MCP_API_KEY`) | Responsibility |
+|---|---|---|
+| `GET /health`, `GET /v1/health` | Public | Probes clinical catalog readiness & SQLite WAL ledger (`200 ok` / `503 degraded`). |
+| `POST /api/v1/reconcile` | Required | Runs `SmartRxOrchestrator.run_reconciliation()` and returns signed `RemediationPlan`. |
+| `GET /api/v1/reconcile/stream` | Required | Streams non-blocking Server-Sent Events (SSE) reconciliation telemetry. |
+| `POST /api/v1/adjudicate` | Required | Records pharmacist HITL adjudication (`clinical_justification_code`, `npi_attestation`, `reason_text`). |
+| `GET /api/v1/audit/verify` | Required | Verifies SQLite WAL SHA-256 hash-chain integrity and returns chain status. |
+
+### Dual-Transport MCP Server (`smartrx://`) & Streamlit HITL Workbench
+
+- **MCP Primitives ([`api/mcp_server.py`](src/smartrx_safety_agents/api/mcp_server.py)):** Exposes Tool `smartrx://reconcile/verify`, Resources `smartrx://catalog/interactions` and `smartrx://audit/escalations`, and Prompt `clinical_reconciliation_review` over local `stdio` or authenticated HTTP/SSE (`/sse`, `/messages`).
+- **3-Column Pharmacist HITL Workbench ([`ui/dashboard.py`](src/smartrx_safety_agents/ui/dashboard.py)):** Optional `[ui]` Streamlit dashboard (`streamlit run src/smartrx_safety_agents/ui/dashboard.py`) rendering `TrafficLightBadge` locks, `BPMHDiffItem` reconciliation diffs, and Tier 1 RED NPI attestation workflows.
+
+### Multi-Cloud Deployment Quickstart (AWS, Azure, GCP)
+
+`smartrx-safety-agents` ships with non-root (`UID 10001`), read-only rootfs Docker images ([`Dockerfile`](Dockerfile), [`Dockerfile.serverless`](Dockerfile.serverless)) and turnkey manifests (see [`docs/Cloud_Deployment_Guide.md`](docs/Cloud_Deployment_Guide.md)):
+
+| Cloud Provider | Target Service | Manifest / Image | Secrets & Durable Storage |
+|---|---|---|---|
+| **AWS** | Amazon ECS Fargate | [`deploy/aws-ecs-task-definition.json`](deploy/aws-ecs-task-definition.json) | ECR + AWS Secrets Manager + EFS (POSIX) / S3 |
+| **Microsoft Azure** | Azure Container Apps | [`deploy/azure-container-app.yaml`](deploy/azure-container-app.yaml) | ACR + Azure Key Vault (Managed Identity) + Azure Files / Blob |
+| **Google Cloud** | Google Cloud Run | [`deploy/serverless-container.yaml`](deploy/serverless-container.yaml) & [`Dockerfile.serverless`](Dockerfile.serverless) | Artifact Registry + Secret Manager + Filestore / GCS |
 
 ---
 
 ## Documentation & Governance Navigation Hub
 
 ### Technical, Security & Operational Specifications (`docs/` & Playbooks)
+
 | Document | What It Does |
 |---|---|
 | [`docs/URD.md`](docs/URD.md) | Defines user personas, 6-agent BPMH workflows, 3-tier HITL thresholds, and `smartrx://` MCP requirements. |
@@ -270,12 +341,16 @@ curl http://127.0.0.1:8080/health
 | [`docs/Cloud_Deployment_Guide.md`](docs/Cloud_Deployment_Guide.md) | Provides AWS ECS/Fargate, Azure Container Apps, GCP Cloud Run, Kubernetes, OIDC, and rollback runbooks. |
 | [`docs/MONITORING_AND_OBSERVABILITY.md`](docs/MONITORING_AND_OBSERVABILITY.md) | Establishes CPU/RAM/WAL/`audit_logs/` thresholds, API/MCP SLAs, AI governance, and alert routing. |
 | [`docs/Ephemeral_Ledger_Architecture.md`](docs/Ephemeral_Ledger_Architecture.md) | Documents POSIX persistent volume requirements for SQLite WAL and JSONL object-storage sync. |
+| [`docs/MANUAL_TESTING_GUIDE.md`](docs/MANUAL_TESTING_GUIDE.md) | Provides copy-pasteable PowerShell/Bash QA commands, zero-PHI scenarios, REST/MCP probes, and CI gates. |
 | [`buildprompt.md`](buildprompt.md) | Provides copy-pasteable phase-by-phase build prompts (Phases 0–12) to reproduce or adapt `v1.0.0`. |
 
 ### Governance & Audit Ledgers
+
 | Document | What It Does |
 |---|---|
+| [`CHEATSHEET.md`](CHEATSHEET.md) | Principal AI Architect & Clinical Security screen-share cheatsheet with 45s hook, module table, and 12 Q&As. |
 | [`GEMINI.md`](GEMINI.md) | Master engineering constitution defining non-negotiable security, typing, testing, and I/O invariants. |
+| [`CLAUDE.md`](CLAUDE.md) | Repository-specific AI engineering guide mirroring core architecture, testing, and safety rules. |
 | [`Enterprise_Blueprint.md`](Enterprise_Blueprint.md) | 12-phase master engineering roadmap, Definition of Done, and 100% completed task checklist. |
 | [`PROJECT_MAP.md`](PROJECT_MAP.md) | Compact (`< 60` lines) repository symbol index enabling targeted reads without context rot. |
 | [`Blueprint_Repo_Baseline_AuditReport.md`](Blueprint_Repo_Baseline_AuditReport.md) | Phase 0.1 10-dimension forensic baseline audit and technical debt evaluation. |

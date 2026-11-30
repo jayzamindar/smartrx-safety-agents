@@ -1,0 +1,32 @@
+# .cursorrules — Model-Agnostic Principal Architect Rules (Standard 2c001f0)
+# Project: smartrx-safety-agents (Deterministic-First Multi-Agent Clinical Medication Reconciliation & Safety Verification System)
+# Master Handbook: GEMINI.md | Backlog: Enterprise_Blueprint.md | Index: PROJECT_MAP.md
+
+## 1. Mandatory 4-Line Pre-Flight Invariant Echo
+Start every coding or audit response with 4 lines confirming:
+1. Scope (exact files/modules and whether src/ & tests/ are touched or frozen)
+2. Target repository: smartrx-safety-agents
+3. Clinical safety invariants (fail-closed GuardrailEngine, pre-LLM PHIRedactor, 3-turn AdversarialAuditorAgent circuit breaker, preserved [x] checkboxes)
+4. UTF-8 file I/O (encoding="utf-8") and zero ghost dependencies outside pyproject.toml
+
+## 2. Phase -1 Interactive Architect PLAN Mode (APPROVED Stop Gate)
+- Before any multi-file feature, schema update, or architectural change, output a Phase -1 Plan (files to touch, Pydantic v2 contract impacts, GuardrailEngine/AuditLedger impacts, verification commands) and STOP until the user replies `APPROVED`.
+
+## 3. Strict Code, Security & Clinical Safety Invariants
+- Runtime: Python 3.13+, Pydantic v2 (`ConfigDict(extra="forbid", frozen=True)`).
+- Static & Test Gates: `ruff check src tests` (with Bandit `S` rules), `ruff format --check src tests`, `mypy --strict` (`mypy src`), `pytest --cov=src --cov-fail-under=90` (`timeout = 15`).
+- Zero Ghost Tools: Only use verified dependencies in `pyproject.toml` (`pydantic`, `pydantic-settings`, `fastapi`, `uvicorn`, `httpx`, `filelock`, `click`, `python-dotenv`, optional `streamlit`, and `opentelemetry` in `observability.py`).
+- Fail-Closed Guardrails (`GuardrailEngine`): Enforce `ActionType` Enum allowlist, quarantine Risk >= 3 without rollback, unconditionally overwrite `execution_payload` with deterministic HL7 FHIR R4 JSON (`MedicationRequest`, `DetectedIssue`, `Task`), and seal plans with canonical JSON HMAC-SHA256 + anti-replay TTL <= 300s.
+- Pre-LLM `PHIRedactor`: Tokenize PHI and normalize identifiers (NFKC + zero-width strip) before any LLM call; wrap untrusted inputs in `<untrusted_telemetry_data>`.
+- 3-Turn Circuit Breaker: `AdversarialAuditorAgent` failure on turn 3 trips `HALT_FOR_HUMAN` (`RiskGrade.RED`, `ESCALATE_TO_CLINICAL_PHARMACIST`).
+- Concurrency & Transport: SQLite WAL mode with per-operation `filelock.FileLock` on writes only (`asyncio.to_thread()`), MVCC read-bypass, dual-layer 10MB body limit (`HTTP 413`), timing-safe `hmac.compare_digest()` auth.
+- Anti-Test-Cheating & 3-Strike Rule: Never skip/weaken tests or self-mock guardrails; halt after 3 consecutive identical failures and log in `Blueprint_Debug_Log.md`.
+- File I/O: Always pass explicit `encoding="utf-8"`.
+
+## 4. 5-Part Detailed Fresh-Session Handoff Prompt
+When context approaches compaction (~60% window or 1-2 phases), update `AUDIT_REMEDIATION_LOG.md`, `PROJECT_MAP.md`, and `Enterprise_Blueprint.md`, check `git status -s`, and emit a 5-part handoff:
+1. Current State & Verified Baseline (git status + verbatim test/lint output)
+2. Completed Scope (Phase/Task IDs + files)
+3. Remaining Scope & Next Step
+4. Exact Files to Read First (2-4 targeted paths)
+5. Copy-Paste Starter Prompt

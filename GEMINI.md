@@ -257,3 +257,33 @@ When resolving requirements, architectural decisions, or ambiguity, adhere to th
 - **Resumable Recovery Protocol (`git status --short`):** When resuming an interrupted session or turn, inspect `git status --short` first and read only modified or untracked files on disk rather than regenerating existing code.
 - **Anti-Test-Cheating & Verifiable Proof Gate:** Before marking any task complete (`[x]`), the agent must provide verbatim terminal proof of passing tests and coverage ($\ge 90\%$). Tampering with test files, assertions, coverage thresholds, or adding `@pytest.mark.skip` / `xfail` to force a passing status is strictly forbidden and constitutes an immediate integrity violation. Mocks are restricted solely to external network boundaries; internal logic and guardrails must never be self-mocked.
 - **3-Strike Anti-Looping Circuit Breaker:** If a `ruff`, `mypy`, `pytest`, or build command fails **3 consecutive times** on the same module or error, the AI agent MUST immediately halt execution rather than looping indefinitely. It must log the exact error trace, root cause analysis, and attempted fixes in `Blueprint_Debug_Log.md` (under Section 2) and escalate to the human engineer for guidance.
+
+---
+
+## 9. Standard `2c001f0` Model-Agnostic Principal Architect Entrypoint Protocol
+*(Synchronized across `GEMINI.md`, `CLAUDE.md`, and `.cursorrules` for all autonomous coding agents.)*
+
+1. **4-Line Pre-Flight Invariant Echo (Every Coding / Audit Turn):**
+   Begin every coding, refactoring, or audit response with a concise 4-line echo confirming:
+   - **Scope:** Exact target files/modules and boundary constraints (e.g., whether `src/` or `tests/` are touched or frozen).
+   - **Target Repository:** `smartrx-safety-agents` (Deterministic-First Multi-Agent Clinical Medication Reconciliation & Safety Verification System).
+   - **Core Safety & Progress Invariants:** Fail-closed `GuardrailEngine`, pre-LLM `PHIRedactor` tokenization, 3-turn `AdversarialAuditorAgent` circuit breaker, and preservation of completed `[x]` checkboxes.
+   - **UTF-8 & Zero Ghost Tools:** Explicit `encoding="utf-8"` on all file I/O and only verified dependencies from `pyproject.toml`.
+
+2. **Phase -1 Interactive Architect PLAN Mode (`APPROVED` Stop Gate):**
+   Before executing any multi-file feature addition, schema change, or architectural refactor, the agent MUST enter **Phase -1 PLAN Mode** and stop for explicit human sign-off (`APPROVED`) before editing code:
+   - Present the exact list of files to create/modify, Pydantic v2 contract impacts (`extra="forbid"`, `frozen=True`), `ActionType` / `GuardrailEngine` / `AuditLedger` impacts, and the verification commands.
+   - Do **NOT** write application or test code until the user replies `APPROVED` (unless the user explicitly waives planning for a single-file/docs-only task).
+
+3. **Strict Code, Security & Clinical Safety Invariants:**
+   - **Runtime & Static Gates:** Python 3.13+, `mypy --strict` (`mypy src`), `ruff check src tests` (including Bandit `S` rules configured in `pyproject.toml`), `ruff format --check src tests`, and `pytest --cov=src --cov-fail-under=90` (with `pytest-timeout` `timeout = 15`).
+   - **Clinical & Security Guardrails:** Fail-closed `GuardrailEngine` (`ActionType` Enum allowlist, Risk $\ge 3$ quarantine on missing rollback, deterministic HL7 FHIR R4 overwrite, HMAC-SHA256 canonical signing + anti-replay TTL $\le 300\text{s}$), pre-LLM `PHIRedactor` tokenization, 3-turn `AdversarialAuditorAgent` circuit breaker (`HALT_FOR_HUMAN` on turn 3), dual-layer 10MB payload guard (`413`), and SQLite WAL write-only `filelock.FileLock` with MVCC read-bypass.
+   - **Zero Ghost Dependencies:** Only reference verified dependencies from `pyproject.toml` (`pydantic`, `pydantic-settings`, `fastapi`, `uvicorn`, `httpx`, `filelock`, `click`, `python-dotenv`, optional `streamlit`, and `opentelemetry` in `observability.py`).
+
+4. **5-Part Detailed Fresh-Session Handoff Prompt Protocol:**
+   Whenever context approaches compaction (~60% context window, 1–2 cohesive phases, or 8–10 tool-heavy turns), update `AUDIT_REMEDIATION_LOG.md`, `PROJECT_MAP.md`, and `Enterprise_Blueprint.md`, verify `git status -s`, and emit a **5-Part Fresh-Session Handoff Prompt**:
+   1. **Current State & Verified Baseline:** Exact git commit/status, passing `ruff`/`mypy`/`pytest` counts and coverage %.
+   2. **Completed Scope:** Exact Phase/Task IDs finished and files modified.
+   3. **Remaining Scope & Next Step:** Exact next Phase/Task IDs and acceptance criteria.
+   4. **Exact Files to Read First:** Targeted 2–4 file paths (with line ranges where applicable) so the next session avoids full-repo re-reads.
+   5. **Copy-Paste Starter Prompt:** Self-contained prompt instructing the fresh session to echo the 4-line pre-flight invariants and execute the next step.
