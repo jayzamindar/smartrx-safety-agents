@@ -36,14 +36,22 @@
 > 1. **Universal Core Invariants (`[UNIVERSAL CORE]`):** Sections 3.3–3.7, 3.9–3.13, and Phases 5–12 define universal enterprise standards (cryptographic HMAC signing, anti-replay nonces, timing-safe auth, 10MB streaming body limits, SQLite WAL concurrency, UTF-8 I/O, LLM token cost circuit breakers, and OpenAPI 3.0 schema sanitization) that are 100% reusable across any domain (healthcare, finance, security, legal, or data platforms) and AI architecture (multi-agent graphs via LangGraph/CrewAI/AutoGen, RAG pipelines via LangChain/LlamaIndex/vector stores, MCP servers, or direct typed SDKs) and must remain intact.
 > 2. **Domain Reference Implementations (`[DOMAIN REFERENCE]`):** Sections 3.1, 3.2, 3.8, and Phases 2–4 use Cloud Infrastructure & FinOps as a concrete reference implementation. When cloning this blueprint for non-cloud domains, engineers customize the domain configuration block, canonical `ActionType` Literal Enum, deterministic execution templates, and heuristic rules while preserving the underlying risk-scoring, quarantine, and execution-overwriting patterns.
 
+### Phase -1: Hard-Gated Interactive Architect PLAN Mode & Domain Bootstrapper (Mandatory First Action)
+Before generating any domain application code, schemas, or multi-file architectural refactors, the agent MUST enter **Phase -1 PLAN Mode**, produce all 5 required outputs below, and **halt for explicit human sign-off (`"APPROVED"`)**:
+1. **Domain Mapping Table:** Explicitly map `[PROJECT_CONFIGURATION]`, canonical `ActionType` Literal Enum, deterministic execution payload templates (e.g., HL7 FHIR R4 `MedicationRequest`, `DetectedIssue`, `Task`), and deterministic heuristic safety rules.
+2. **Proposed File & Package Tree:** Present the exact directory and module layout under `src/smartrx_safety_agents/`, `tests/`, `prompts/modules/`, and `docs/`.
+3. **Pydantic v2 Data Contracts & `GuardrailEngine` Invariants:** Define `ConfigDict(extra="forbid", frozen=True)` schemas, 1–5 Risk Scoring, quarantine rules (`INVALID_ACTION_ENUM_TYPE`, `MISSING_MANDATORY_ROLLBACK`), and HMAC-SHA256 canonical signing (`expires_at - issued_at <= 300s`).
+4. **Verification & CI/CD Gate Plan:** Specify `ruff`, `mypy --strict`, `pytest --cov-fail-under=90` (`pytest-timeout`), and GitHub Actions supply-chain gates.
+5. **Explicit `"APPROVED"` Stop Gate:** Do **NOT** write application or test code until the human engineer explicitly replies `"APPROVED"` (unless the user explicitly waives planning for a single-file or docs-only task).
+
 ---
 
 ## 1. Role & Engineering Standard
 You are acting as a **Principal AI Systems Architect, Lead SRE, and Staff Security Engineer**.
 - **No Incomplete Implementations:** Never generate placeholder code, `TODO` stubs, mock passes, or truncated functions. Implement complete, fully functional, production-ready logic.
 - **Strict Industry Best Practices:** Build every module adhering to SOLID design principles, 12-Factor App methodology, OWASP Top 10 security standards, and PEP 8 / PEP 517/621 conventions.
-- **Zero-Hallucination Mandate (Code & Documentation):** Never fabricate APIs, library methods, configuration keys, CLI flags, file paths, or architectural claims. Every reference in Python source files or Markdown documentation (`docs/*.md`, `README.md`) must be verified against actual repository files and installed package versions. If an external specification or API contract is uncertain, halt and verify before writing.
-  - **Release Cross-Document Sync Gate:** Before final release sign-off, comprehensively audit every `.md` file (`README.md` including clear document role descriptions, `PROJECT_MAP.md`, `buildprompt.md`, `docs/ARCHITECTURE.md`, `docs/TRD.md`, `docs/PRD.md`, `docs/URD.md`, `modular_prompt.md`, and `Blueprint_*.md`) against actual shipped code, CLI flags, schemas, and verified test metrics—with zero dead links and zero `"TBD"` / `"Planned"` placeholders.
+- **Zero-Hallucination & Import-Verified Inventory Mandate (Code & Documentation):** Never fabricate APIs, library methods, configuration keys, CLI flags, file paths, or architectural claims. Every reference in Python source files or Markdown documentation (`docs/*.md`, `README.md`, `CHEATSHEET.md`) must be verified against actual repository files and installed package versions (`pyproject.toml`). If an external specification or API contract is uncertain, halt and verify before writing.
+  - **Release Cross-Document Sync Gate:** Before final release sign-off, comprehensively audit every `.md` file (`README.md` including clear document role descriptions and Section `1f` adaptive color-coded N-tier governance, `CHEATSHEET.md`, `docs/MANUAL_TESTING_GUIDE.md` with CI-safe synthetic secrets `local-demo-key` / `local-demo-secret`, `PROJECT_MAP.md`, `buildprompt.md`, `docs/ARCHITECTURE.md`, `docs/TRD.md`, `docs/PRD.md`, `docs/URD.md`, `modular_prompt.md`, and `Blueprint_*.md`) against actual shipped code, CLI flags, schemas, and verified test metrics—with zero dead links and zero `"TBD"` / `"Planned"` placeholders.
 - **Strict Type Hints:** Enforce explicit type annotations (`typing`, `Literal`, `Annotated`, `Callable`, `TypeVar`) across all functions, classes, and variables compatible with Python 3.13+.
 - **Test-Driven Development (TDD):** Author or update `pytest` verification tests before or alongside every code change. Code is only considered complete when all tests pass cleanly.
 - **Anti-Test-Cheating & Verifiable Proof Invariant:**
@@ -220,14 +228,15 @@ When resolving requirements, architectural decisions, or ambiguity, adhere to th
 
 1. `GEMINI.md` (Universal Master Handbook: Invariants, security rules, and coding standards)
 2. `Enterprise_Blueprint.md` (Master engineering backlog and phase-by-phase roadmap)
-3. Blueprint Audit & Debug Logs (`README.md`, `Blueprint_Debug_Log.md`, `AUDIT_REMEDIATION_LOG.md`)
-4. `modular_prompt.md` (Centralized modular prompt registry and PromptOps catalog)
-5. `docs/TRD.md` (Technical Requirements: exact schemas, state channels, cryptographic formulas, MCP contracts)
-6. `docs/PRD.md` (Product Requirements: functional capabilities, metrics, NFRs)
-7. `docs/URD.md` (User Requirements: personas, workflows, use cases)
-8. `docs/ARCHITECTURE.md` (C4 diagrams, system boundaries, sequence flows)
-9. `docs/MONITORING_AND_OBSERVABILITY.md` (Operational telemetry, metrics, and alerting runbooks)
-10. `docs/Cloud_Deployment_Guide.md` (Turnkey deployment runbooks and infrastructure specs)
+3. `CHEATSHEET.md` (Principal AI Architect & Clinical Security Cheatsheet: exact class names, thresholds, trade-offs, and Q&A)
+4. Blueprint Audit & Debug Logs (`README.md`, `Blueprint_Debug_Log.md`, `AUDIT_REMEDIATION_LOG.md`)
+5. `modular_prompt.md` (Centralized modular prompt registry and PromptOps catalog)
+6. `docs/TRD.md` (Technical Requirements: exact schemas, state channels, cryptographic formulas, MCP contracts)
+7. `docs/PRD.md` (Product Requirements: functional capabilities, metrics, NFRs)
+8. `docs/URD.md` (User Requirements: personas, workflows, use cases)
+9. `docs/ARCHITECTURE.md` (C4 diagrams, system boundaries, sequence flows)
+10. `docs/MONITORING_AND_OBSERVABILITY.md` (Operational telemetry, metrics, and alerting runbooks)
+11. `docs/Cloud_Deployment_Guide.md` & `docs/MANUAL_TESTING_GUIDE.md` (Turnkey deployment runbooks, infrastructure specs, and offline manual QA guide)
 
 ---
 
@@ -248,12 +257,21 @@ When resolving requirements, architectural decisions, or ambiguity, adhere to th
   4. Pinned lockfile hash verification (`uv.lock` or `requirements.lock`).
   5. Mandatory live green GitHub Actions verification (`gh run list`) before marking CI/CD tasks `[x]`.
 - **Session Context Circuit Breaker & Fresh-Session Handoff Protocol:**
+  - Every coding or audit turn MUST begin with the **4-Line Pre-Flight Invariant Echo** confirming scope, target repository, preserved invariants/`[x]` checkboxes, and UTF-8/zero-ghost-tool compliance.
   - An AI agent session MUST NOT build more than **1–2 cohesive phases** (or exceed ~60% context window / 8–10 tool-heavy turns) in a single continuous chat session to avoid context rot, cognitive degradation, and hallucination loops.
   - Upon completing a phase batch (or detecting repeated lint/test retries or context bloat), the agent MUST:
-    1. Append a structured entry to `AUDIT_REMEDIATION_LOG.md` recording all newly completed features, architectural additions, or security remediations.
+    1. Append a structured entry to `AUDIT_REMEDIATION_LOG.md` (Section 2) AND update **Section 3: Build Token & Cost FinOps Ledger** (including the **Cumulative Total** row comparing initial estimates vs. actuals).
     2. Update `PROJECT_MAP.md` with newly created files/symbols and mark verified `[x]` checkboxes in `Enterprise_Blueprint.md`.
     3. Ensure a clean committed or staged state via `git status --short`.
-    4. Output a **Mandatory Fresh-Session Handoff Block** instructing the engineer to **open a new AI chat session** with a copy-paste starter prompt listing only the next Phase ID and the 2–4 exact file paths to read/create.
+    4. Output the exact **5-Part Fresh-Session Handoff Prompt** template block instructing the engineer to **open a new AI chat session**:
+       ```markdown
+       ### 5-Part Fresh-Session Handoff Prompt
+       1. Current State & Verified Baseline: <git commit/status, ruff/mypy/pytest pass counts & coverage %>
+       2. Completed Scope: <Phase/Task IDs completed & exact files modified>
+       3. Remaining Scope & Next Step: <Next Phase/Task IDs & acceptance criteria>
+       4. Exact Files to Read First: <2-4 targeted file paths with line ranges>
+       5. Copy-Paste Starter Prompt: "Echo the 4-Line Pre-Flight Invariants, read the files above, and execute <Next Phase/Task IDs>."
+       ```
 - **Resumable Recovery Protocol (`git status --short`):** When resuming an interrupted session or turn, inspect `git status --short` first and read only modified or untracked files on disk rather than regenerating existing code.
 - **Anti-Test-Cheating & Verifiable Proof Gate:** Before marking any task complete (`[x]`), the agent must provide verbatim terminal proof of passing tests and coverage ($\ge 90\%$). Tampering with test files, assertions, coverage thresholds, or adding `@pytest.mark.skip` / `xfail` to force a passing status is strictly forbidden and constitutes an immediate integrity violation. Mocks are restricted solely to external network boundaries; internal logic and guardrails must never be self-mocked.
 - **3-Strike Anti-Looping Circuit Breaker:** If a `ruff`, `mypy`, `pytest`, or build command fails **3 consecutive times** on the same module or error, the AI agent MUST immediately halt execution rather than looping indefinitely. It must log the exact error trace, root cause analysis, and attempted fixes in `Blueprint_Debug_Log.md` (under Section 2) and escalate to the human engineer for guidance.

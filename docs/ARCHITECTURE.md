@@ -10,15 +10,15 @@
 
 ```mermaid
 flowchart LR
-    Client["Clinician / EHR / MCP Client"] -->|"REST / SSE / stdio (<=10MB, Auth)"| Gateway["api/server.py & api/mcp_server.py"]
-    Gateway -->|"Orchestrates"| Orch["agents/orchestrator.py (SmartRxOrchestrator)"]
-    Orch -->|"Pre-LLM PHI Scrub"| PHI["heuristics/phi_redactor.py"]
-    Orch -->|"Stage 1 (Parallel)"| Intake["IntakeAgent & ClinicalHistoryAgent"]
-    Orch -->|"Stage 2 (Deterministic First)"| Safety["SafetyAuditorAgent -> DeterministicClinicalEngine"]
-    Safety -->|"DDI / Allergy / Dosing / Formulary"| Catalog["config/drug_interactions.json"]
-    Orch -->|"Stage 3-4 (<=3 Turns)"| Critic["PharmacistLiaisonAgent <-> AdversarialCritic"]
-    Critic -->|"Stage 5 (Zero-Hallucination)"| Guard["guardrails/engine.py (GuardrailEngine + FHIR R4 + HMAC)"]
-    Guard -->|"FileLock Writes / MVCC Reads"| Ledger["persistence/ledger.py (SQLite WAL + JSONL)"]
+    Client["Clinician / EHR / MCP Client"] -->|"0. REST / SSE / stdio (<=10MB, Auth)"| Gateway["api/server.py & api/mcp_server.py"]
+    Gateway -->|"1. Orchestrates"| Orch["agents/orchestrator.py (SmartRxOrchestrator)"]
+    Orch -->|"2. Pre-LLM PHI Scrub"| PHI["heuristics/phi_redactor.py"]
+    Orch -->|"3. Stage 1 (Parallel)"| Intake["IntakeAgent & ClinicalHistoryAgent"]
+    Orch -->|"4. Stage 2 (Deterministic First)"| Safety["SafetyAuditorAgent -> DeterministicClinicalEngine"]
+    Safety -->|"5. DDI / Allergy / Dosing / Formulary"| Catalog["config/drug_interactions.json"]
+    Orch -->|"6. Stage 3-4 (<=3 Turns)"| Critic["PharmacistLiaisonAgent <-> AdversarialCritic"]
+    Critic -->|"7. Stage 5 (Zero-Hallucination)"| Guard["guardrails/engine.py (GuardrailEngine + FHIR R4 + HMAC)"]
+    Guard -->|"8. FileLock Writes / MVCC Reads"| Ledger["persistence/ledger.py (SQLite WAL + JSONL)"]
 ```
 
 ---
@@ -42,17 +42,17 @@ flowchart LR
 
 ```mermaid
 stateDiagram-v2
-    [*] --> INITIALIZED: "MCP / REST Request Validated (<=10MB, Auth OK)"
-    INITIALIZED --> PROCESSING: "T001 Create plan_id & PHI Redaction"
-    PROCESSING --> QUARANTINED: "Invalid ActionType OR Risk >= 3 Missing Rollback"
-    PROCESSING --> FAILED: "CatalogNotFoundError OR Unrecoverable Schema Fault"
-    PROCESSING --> UNDER_REVIEW: "Tier 1 RED (< 0.70 / Major DDI) OR Tier 2 YELLOW (0.70-0.89)"
-    PROCESSING --> APPROVED: "Tier 3 GREEN (>= 0.90 & Zero Conflicts)"
-    UNDER_REVIEW --> APPROVED: "Pharmacist NPI Attestation (RED) OR Accept/Modify (YELLOW)"
-    UNDER_REVIEW --> QUARANTINED: "Pharmacist Rejects / TTL Expired (>= 300s)"
-    APPROVED --> [*]: "HMAC-SHA256 Signed FHIR R4 + SQLite WAL Commit"
-    QUARANTINED --> [*]: "ESCALATE_TO_CLINICAL_PHARMACIST + Audit Log"
-    FAILED --> [*]: "Fail-Closed HTTP 400/503 + Telemetry Alert"
+    [*] --> INITIALIZED: "0. MCP / REST Request Validated (<=10MB, Auth OK)"
+    INITIALIZED --> PROCESSING: "1. T001 Create plan_id & PHI Redaction"
+    PROCESSING --> QUARANTINED: "2. Invalid ActionType OR Risk >= 3 Missing Rollback"
+    PROCESSING --> FAILED: "3. CatalogNotFoundError OR Unrecoverable Schema Fault"
+    PROCESSING --> UNDER_REVIEW: "4. Tier 1 RED (< 0.70 / Major DDI) OR Tier 2 YELLOW (0.70-0.89)"
+    PROCESSING --> APPROVED: "5. Tier 3 GREEN (>= 0.90 & Zero Conflicts)"
+    UNDER_REVIEW --> APPROVED: "6. Pharmacist NPI Attestation (RED) OR Accept/Modify (YELLOW)"
+    UNDER_REVIEW --> QUARANTINED: "7. Pharmacist Rejects / TTL Expired (>= 300s)"
+    APPROVED --> [*]: "8. HMAC-SHA256 Signed FHIR R4 + SQLite WAL Commit"
+    QUARANTINED --> [*]: "9. ESCALATE_TO_CLINICAL_PHARMACIST + Audit Log"
+    FAILED --> [*]: "10. Fail-Closed HTTP 400/503 + Telemetry Alert"
 ```
 
 ---
@@ -61,17 +61,17 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TD
-    Start(["START: T001 Process Prescription"]) --> InGuard["1. Input Guardrails (10MB Limit, Auth, Pydantic extra=forbid)"]
+    Start(["0. START: T001 Process Prescription"]) --> InGuard["1. Input Guardrails (10MB Limit, Auth, Pydantic extra=forbid)"]
     InGuard --> ReqID["2. Create Request & Generate Monotonic plan_id / idempotency_key"]
     ReqID --> PHI["3. T002 PHI Redaction & NFKC / Zero-Width Normalization"]
     PHI --> Squad["4. 6-Agent Squad Execution (Parallel T002+T003 -> T004 -> T005 -> T006 <=3 Turns)"]
     Squad --> Guard["5. T007 Deterministic GuardrailEngine & HL7 FHIR R4 Overwrite"]
     Guard --> HITL{"6. T008 3-Tier HITL Gate"}
-    HITL -->|"RED (<0.70) / YELLOW (0.70-0.89)"| Review["Pharmacist Workbench Adjudication / NPI Attestation"]
+    HITL -->|"RED (<0.70) / YELLOW (0.70-0.89)"| Review["6a. Pharmacist Workbench Adjudication / NPI Attestation"]
     HITL -->|"GREEN (>=0.90)"| Sign["7. Canonical JSON HMAC-SHA256 Signer (expires_at <= 300s)"]
     Review --> Sign
     Sign --> Commit["8. SQLite WAL Commit (FileLock Write via asyncio.to_thread) + JSONL Export"]
-    Commit --> EndNode(["END: Signed FHIR R4 Bundle & Audit Trail"])
+    Commit --> EndNode(["9. END: Signed FHIR R4 Bundle & Audit Trail"])
 ```
 
 ### Task Orchestration Registry (`T001`–`T008`)

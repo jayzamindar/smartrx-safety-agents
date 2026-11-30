@@ -21,7 +21,16 @@ Every phase in this blueprint must satisfy the following **Definition of Done (D
 5. **Cryptographic Payload Integrity & Strict Canonical Serialization:** All remediation plans must be cryptographically sealed with a full-payload HMAC-SHA256 signature (`plan_signature`) over canonical JSON generated strictly via `json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False)`. Generic, un-sorted, or non-deterministic serialization methods are strictly prohibited. Authentication endpoints must use constant-time matching (`hmac.compare_digest()`) and fail closed in production when secrets are unconfigured.
 6. **Cloud-Native Deployment Portability & Memory Ceiling:** The system must run within a single non-root Docker container consuming $< 75\text{ MB}$ disk footprint and $< 2048\text{ MB}$ RAM, fully deployable on Standard Enterprise Cloud (AWS / Azure / Kubernetes). Payloads $> 10\text{ MB}$ are rejected before body buffering.
 7. **Continuous Observability & SQLite WAL Lock Isolation:** All operations must be traceable via OpenTelemetry spans, recorded in an append-only, thread-safe SQLite WAL ledger, and monitored across the Four Golden Signals. Cross-platform `filelock.FileLock` operations must strictly wrap WRITE mutations only; all READ queries must completely bypass `filelock` and rely on SQLite native MVCC to eliminate writer starvation and WAL bloat.
-8. **Cohesive Phase-Batched Execution, Targeted Reads & Fresh-Session Handoff Protocol:** Build and execute in cohesive batches of 1 coherent phase or 3–5 tightly coupled tasks per turn following SOLID industry best practices. Maintain a compact (< 60-line) `PROJECT_MAP.md` at repository root, performing targeted line-range reads of active specs and only the 2–4 target files per turn rather than re-reading thousands of lines. Execute single quiet verification sweeps (`ruff check src/ tests/ && ruff format --check src/ tests/ && mypy src/ && pytest -q --tb=short --cov=src/smartrx_safety_agents --cov-report=term:skip-covered --cov-fail-under=90`). AI agent sessions must not exceed 1–2 cohesive phases (~60% context window); upon completion or bloat, update `PROJECT_MAP.md`, ensure clean `git status --short`, and emit a Mandatory Fresh-Session Handoff Block before opening a fresh chat session. During Phase 0 and Phase 1 (before application source code is generated under `src/`), static validation syntax analysis runs exclusively on Markdown hyperlinked integrity, schema validation files, and configuration syntax, preventing empty directory tool errors. All modular prompts must be saved in `modular_prompt.md`, and a reusable end-to-end master build playbook (`buildprompt.md`) must be generated and maintained at repository root alongside `modular_prompt.md`.
+8. **Cohesive Phase-Batched Execution, Targeted Reads, FinOps Ledger & Fresh-Session Handoff Protocol:** Build and execute in cohesive batches of 1 coherent phase or 3–5 tightly coupled tasks per turn following SOLID industry best practices. Every coding or audit turn MUST begin with the **4-Line Pre-Flight Invariant Echo** confirming scope, target repository, preserved invariants/`[x]` checkboxes, and UTF-8/zero-ghost-tool compliance. Maintain a compact (< 60-line) `PROJECT_MAP.md` at repository root, performing targeted line-range reads of active specs and only the 2–4 target files per turn rather than re-reading thousands of lines. Execute single quiet verification sweeps (`ruff check src/ tests/ && ruff format --check src/ tests/ && mypy src/ && pytest -q --tb=short --cov=src/smartrx_safety_agents --cov-report=term:skip-covered --cov-fail-under=90`). AI agent sessions must not exceed 1–2 cohesive phases (~60% context window); upon completion or bloat, update `PROJECT_MAP.md`, log token usage and cost in **Section 3 of `AUDIT_REMEDIATION_LOG.md`** (maintaining the **Cumulative Total** row), ensure clean `git status --short`, and emit the **Mandatory 5-Part Fresh-Session Handoff Prompt** code block before opening a fresh chat session. During Phase 0 and Phase 1 (before application source code is generated under `src/`), static validation syntax analysis runs exclusively on Markdown hyperlinked integrity, schema validation files, and configuration syntax, preventing empty directory tool errors. All modular prompts must be saved in `modular_prompt.md`, and a reusable end-to-end master build playbook (`buildprompt.md`) must be generated and maintained at repository root alongside `modular_prompt.md`.
+
+   ```markdown
+   ### Mandatory 5-Part Fresh-Session Handoff Prompt
+   1. Current State & Verified Baseline: <git commit/status, ruff/mypy/pytest pass counts & coverage %>
+   2. Completed Scope: <Phase/Task IDs completed & exact files modified>
+   3. Remaining Scope & Next Step: <Next Phase/Task IDs & acceptance criteria>
+   4. Exact Files to Read First: <2-4 targeted file paths with line ranges>
+   5. Copy-Paste Starter Prompt: "Echo the 4-Line Pre-Flight Invariants, read the files above, and execute <Next Phase/Task IDs>."
+   ```
 9. **Anti-Test-Cheating, Verifiable Proof & Anti-Looping Circuit Breaker:** Zero test tampering permitted (no test deletions, weakened assertions, skipped tests, lowered coverage gates, or self-mocking of internal guardrails). Every task completion must provide verbatim terminal output from `pytest` showing pass counts and $\ge 90\%$ coverage. If any verification or build command fails 3 consecutive times on the same module/error, the agent must immediately halt, log the incident in `Blueprint_Debug_Log.md`, and escalate to the human engineer.
 10. **Cross-Platform UTF-8 I/O & LLM Cost Circuit Breakers:** All file read/write operations must explicitly declare `encoding="utf-8"` across all platforms. Ingestion file reads must be bounded by byte/line caps (max 800 lines / 46KB). Active LLM usage is constrained by session token (`MAX_SESSION_TOKEN_BUDGET=500_000`) and cost (`DAILY_API_COST_LIMIT_USD=10.00`) circuit breakers that fail-safe route to Tertiary heuristics upon breach.
 
@@ -32,13 +41,19 @@ Every phase in this blueprint must satisfy the following **Definition of Done (D
 ### Phase 0: [UNIVERSAL CORE] Requirements, Architecture & Navigation Hub
 *Goal: Establish institutional-grade specifications, hyperlinked documentation navigation, and audit baselines before executing codebase changes.*
 
+- [x] **0.0 Phase -1: Hard-Gated Interactive Architect PLAN Mode & Domain Bootstrapper (Mandatory First Action):** Before generating any domain code, execute the 5-part interactive planning gate and halt for explicit human sign-off (`"APPROVED"`):
+  1. **Domain Mapping Table:** Map `[PROJECT_CONFIGURATION]`, canonical `ActionType` Enum, deterministic HL7 FHIR R4 execution templates, and clinical safety heuristic rules.
+  2. **Proposed File & Package Tree:** Declare exact module layout under `src/smartrx_safety_agents/`, `tests/`, `prompts/modules/`, and `docs/`.
+  3. **Pydantic v2 Contracts & `GuardrailEngine` Invariants:** Specify `extra="forbid", frozen=True` schemas, Risk 1–5 scoring, quarantine rules, and HMAC-SHA256 canonical signing (`<= 300s` TTL).
+  4. **Verification & CI/CD Gate Plan:** Define `ruff`, `mypy --strict`, `pytest --cov-fail-under=90` (`pytest-timeout`), and GitHub Actions supply-chain gates.
+  5. **Explicit `"APPROVED"` Stop Gate:** Do not write application or test code until the human engineer replies `"APPROVED"` (completed for `smartrx-safety-agents`).
 - [x] **0.1 Forensic Baseline Audit:** Author `Blueprint_Repo_Baseline_AuditReport.md` evaluating the repository across 10 enterprise dimensions with letter grades and technical debt backlog.
 - [x] **0.2 Product Requirements Document:** Author `docs/PRD.md` detailing product vision, personas, functional capabilities (FS-1 to FS-8), edge cases, and KPIs.
 - [x] **0.3 Technical Requirements Document:** Author `docs/TRD.md` specifying JSON-RPC 2.0 contracts, mathematical waste formulas, Gemini thinking budget payload specs, 10MB payload ceiling, 8192 output token cap, and NFRs.
 - [x] **0.4 Harmonize User Requirements:** Author/update `docs/URD.md` aligning multi-model fallback, dual MCP transports, and persona workflows.
 - [x] **0.5 Harmonize System Architecture:** Author/update `docs/ARCHITECTURE.md` with revised C4 container diagrams, sequence flows, SQLite MVCC read-bypass architecture, and decoupled subsystem boundaries.
 - [x] **0.6 Master Production Backlog & Build Playbook:** Maintain `Enterprise_Blueprint.md` as the living engineering roadmap and task checklist, and maintain `buildprompt.md` at repository root alongside `modular_prompt.md`.
-- [x] **0.7 Centralized README Navigation Hub:** Overhaul root `README.md` to serve as the master navigation index containing working relative Markdown hyperlinks (`[Title](path/to/file.md)`) separating core architectural specifications from blueprint audit logs:
+- [x] **0.7 Centralized README Navigation Hub:** Overhaul root `README.md` (including Section `1f` adaptive color-coded N-tier governance & execution graph) to serve as the master navigation index containing working relative Markdown hyperlinks (`[Title](path/to/file.md)`) separating core architectural specifications from blueprint audit logs and runbooks:
   - **Core Specifications (`docs/`):**
     - `docs/URD.md`
     - `docs/PRD.md`
@@ -46,8 +61,10 @@ Every phase in this blueprint must satisfy the following **Definition of Done (D
     - `docs/ARCHITECTURE.md`
     - `docs/Cloud_Deployment_Guide.md`
     - `docs/MONITORING_AND_OBSERVABILITY.md`
-  - **Blueprint Audits & Logs:**
+    - `docs/MANUAL_TESTING_GUIDE.md`
+  - **Blueprint Audits, Cheatsheet & Logs:**
     - `README.md`
+    - `CHEATSHEET.md`
     - `Blueprint_Repo_Baseline_AuditReport.md`
     - `Blueprint_Production_Readiness_Report.md`
     - `Blueprint_Debug_Log.md`
@@ -159,6 +176,7 @@ Every phase in this blueprint must satisfy the following **Definition of Done (D
 - [x] **7.3 Code Coverage Reporting:** Enforce automated coverage gates via `pytest --cov=src/smartrx_safety_agents --cov-fail-under=90` (verified at 92% across 1797 statements).
 - [x] **7.4 Multi-Stage Non-Root Docker Packaging:** Author minimal, secure, non-root `Dockerfile` (multi-stage `python:3.13-slim`, UID `10001` `smartrx`, core runtime deps without `ui`/`dev`, `218,954,958` bytes / ~208.8 MB), `.dockerignore`, and `docker-compose.yml` hosting the MCP SSE server with persistent SQLite/JSONL volumes and `/health` probes.
 - [x] **7.5 Container Build & Live Health Probe Verification:** Build Docker image (`smartrx-safety-agents:latest`) and validate live HTTP 200 on `/health` probe (`{"status":"ok","wal_mode":true,"chain_valid":true,"catalog_rules":4}`) and non-root execution (`whoami` -> `smartrx`) within container runtime.
+- [x] **7.6 Manual Testing & Live Data Demo Runbook:** Author `docs/MANUAL_TESTING_GUIDE.md` providing 100% offline, `$0.00`-token-cost manual QA commands for both Windows PowerShell and POSIX Bash, concrete sample HL7 FHIR R4 JSON payloads, and CI-safe synthetic secrets (`local-demo-key` / `local-demo-secret`).
 
 ---
 
@@ -255,7 +273,7 @@ Every phase in this blueprint must satisfy the following **Definition of Done (D
   - Implement the code or schema fix to resolve the edge case.
   - Verify that the test passes and add it permanently to the regression test suite.
 - [x] **12.4 Final Release Sign-Off:** Execute the complete test suite, verify zero open vulnerabilities, and sign off on the production release.
-- [x] **12.5 Post-Build Cross-Document Synchronization & Release Tagging:** Execute full synchronization of `README.md` (with clear document role descriptions and verified relative links), `PROJECT_MAP.md`, `AUDIT_REMEDIATION_LOG.md`, `buildprompt.md`, `docs/ARCHITECTURE.md`, `docs/TRD.md`, `docs/PRD.md`, `docs/URD.md`, `modular_prompt.md`, and `Blueprint_*.md` against actual shipped code, schemas, and test metrics—with zero dead links and zero "TBD" / "Planned" placeholders—before tagging `v1.0.0`.
+- [x] **12.5 Post-Build Cross-Document Synchronization & Release Tagging:** Execute full synchronization of `README.md` (with clear document role descriptions, Section `1f` N-tier walkthrough, and verified relative links), `CHEATSHEET.md`, `docs/MANUAL_TESTING_GUIDE.md`, `PROJECT_MAP.md`, `AUDIT_REMEDIATION_LOG.md` (including the **Final Build Token & Cost Summary** in **Section 3**), `buildprompt.md`, `docs/ARCHITECTURE.md`, `docs/TRD.md`, `docs/PRD.md`, `docs/URD.md`, `modular_prompt.md`, and `Blueprint_*.md` against actual shipped code, schemas, and test metrics—with zero dead links and zero "TBD" / "Planned" placeholders—before tagging `v1.0.0`.
 
 ---
 
