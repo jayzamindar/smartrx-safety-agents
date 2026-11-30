@@ -171,15 +171,22 @@ flowchart TD
     G2 -->|"13. < 0.70 Conf, Major DDI, Allergy, NTI OCR, or 3-Turn Trip"| T3["14. TIER 3 RED: Mandatory Workflow Lock (blocked=True)"]
     T3 --> T3A["15. Requires clinical_justification_code + Digital npi_attestation"]
 
-    style T1 fill:#1b5e20,color:#ffffff,stroke:#0d3b10,stroke-width:2px
-    style T1A fill:#1b5e20,color:#ffffff,stroke:#0d3b10,stroke-width:1px
-    style T2 fill:#0d47a1,color:#ffffff,stroke:#072a61,stroke-width:2px
-    style T2A fill:#0d47a1,color:#ffffff,stroke:#072a61,stroke-width:1px
-    style T3 fill:#e65100,color:#ffffff,stroke:#8f3200,stroke-width:2px
-    style T3A fill:#e65100,color:#ffffff,stroke:#8f3200,stroke-width:1px
-    style Q1 fill:#b71c1c,color:#ffffff,stroke:#7f0000,stroke-width:2px
-    style Q2 fill:#b71c1c,color:#ffffff,stroke:#7f0000,stroke-width:1px
+    classDef tier1Green fill:#1b5e20,stroke:#4caf50,color:#ffffff,stroke-width:2px
+    classDef tier2Yellow fill:#b26a00,stroke:#fbc02d,color:#ffffff,stroke-width:2px
+    classDef tier3Red fill:#c62828,stroke:#ef5350,color:#ffffff,stroke-width:2px
+    classDef quarantine fill:#4a0007,stroke:#d32f2f,color:#ffffff,stroke-width:2px
+
+    class T1,T1A tier1Green
+    class T2,T2A tier2Yellow
+    class T3,T3A tier3Red
+    class Q1,Q2 quarantine
 ```
+
+**Traffic-Light Color Legend:**
+- **Tier 1 Green (`#1b5e20` / `#4caf50`):** Autonomous approval (`APPROVE_RECONCILED_LIST`, confidence `>= 0.90`, 0 alerts) with passive audit logging.
+- **Tier 2 Yellow (`#b26a00` / `#fbc02d`):** Clinical Amber/Yellow — affirmative pharmacist review required (`0.70–0.89` confidence, moderate DDI / Beers / PA).
+- **Tier 3 Red (`#c62828` / `#ef5350`):** Clinical Alert Red — mandatory workflow lock (`blocked=True`), requires `clinical_justification_code` + digital `npi_attestation`.
+- **Fail-Closed Quarantine (`#4a0007` / `#d32f2f`):** Dark Security Crimson/Maroon — invalid `ActionType`, missing rollback (`Risk >= 3`), or bad FHIR ID; coerces to `ESCALATE_TO_CLINICAL_PHARMACIST`.
 
 ---
 
@@ -356,4 +363,4 @@ curl http://127.0.0.1:8080/health
 | [`Blueprint_Repo_Baseline_AuditReport.md`](Blueprint_Repo_Baseline_AuditReport.md) | Phase 0.1 10-dimension forensic baseline audit and technical debt evaluation. |
 | [`Blueprint_Production_Readiness_Report.md`](Blueprint_Production_Readiness_Report.md) | Phase 10.2 8-pillar SRE Production Readiness Review (`100/100 PASS`). |
 | [`Blueprint_Debug_Log.md`](Blueprint_Debug_Log.md) | Forensic incident debugging ledger and historical loophole defense registry. |
-| [`AUDIT_REMEDIATION_LOG.md`](AUDIT_REMEDIATION_LOG.md) | Chronological ledger of all feature additions, security remediations, and verbatim test proofs. |
+| [`AUDIT_REMEDIATION_LOG.md`](AUDIT_REMEDIATION_LOG.md) | Chronological ledger of all feature additions, security remediations, verbatim test proofs, and **Section 3: Smart Model-Aware Build Token & Cost FinOps Ledger** (`2c001f0`). |
